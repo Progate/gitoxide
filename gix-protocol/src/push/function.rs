@@ -1,14 +1,14 @@
-use std::io::{Read, Write};
+use std::io::Write;
 
 use bstr::ByteSlice;
 use gix_error::{ErrorExt, ExnResult, ResultExt, message};
 use gix_transport::{
     client::{
         Capabilities, MessageKind, WriteMode,
-        blocking_io::{ExtendedBufRead, HandleProgress, Transport},
+        blocking_io::{ExtendedBufRead, Transport},
     },
     packetline::{
-        self,
+        self, BandRef,
         blocking_io::encode::{data_to_write, flush_to_write},
     },
 };
@@ -22,6 +22,8 @@ use super::{Command, Options, Outcome};
 /// `write_pack` is called with the writer to put the pack into, unless all `commands` are deletions, in which case
 /// no pack is sent (just like `git send-pack`).
 /// Progress messages of the remote are passed to `remote_progress` along with `true` if they denote an error.
+/// Each call receives the payload of one side-band packet exactly as sent, including its line endings (`\n` and `\r`),
+/// so callers can display the messages line by line like `git` does with its `remote: ` prefix.
 /// If `trace` is `true`, all packetlines sent and received are traced using `gix-trace`.
 ///
 /// `commands` must not be empty, as there is nothing to do then.
@@ -30,7 +32,7 @@ pub fn push<'t, T, P>(
     capabilities: &Capabilities,
     commands: &[Command],
     write_pack: P,
-    remote_progress: impl FnMut(bool, &[u8]) + 't,
+    mut remote_progress: impl FnMut(bool, &[u8]) + 't,
     options: &Options,
     trace: bool,
 ) -> ExnResult<Outcome>
@@ -127,9 +129,7 @@ where
     if !report_status {
         // Without `report-status` the server has no way to tell us anything, but may still send progress.
         if side_band.is_some() {
-            reader.set_progress_handler(Some(progress_handler(remote_progress)));
-            let mut sink = Vec::new();
-            reader.read_to_end(&mut sink).ok();
+            read_side_band(&mut *reader, &mut remote_progress).ok();
         }
         return Ok(Outcome {
             unpack: Ok(()),
@@ -140,11 +140,7 @@ where
 
     let report = match side_band {
         Some(_) => {
-            reader.set_progress_handler(Some(progress_handler(remote_progress)));
-            let mut data = Vec::new();
-            reader
-                .read_to_end(&mut data)
-                .or_raise_erased(|| message("Could not read the report of the remote"))?;
+            let data = read_side_band(&mut *reader, &mut remote_progress)?;
             // The report itself is a sequence of packet lines within the data band.
             decode_lines(&data)?
         }
@@ -159,11 +155,33 @@ where
         .or_raise_erased(|| message("Could not parse the report of the remote"))
 }
 
-fn progress_handler<'a>(mut f: impl FnMut(bool, &[u8]) + 'a) -> HandleProgress<'a> {
-    Box::new(move |is_error: bool, text: &[u8]| {
-        f(is_error, text);
-        std::ops::ControlFlow::Continue(())
-    })
+/// Demultiplex the side-band until the flush packet, returning the concatenated data band.
+///
+/// Progress and error packets go to `remote_progress` untouched. The progress handler of the side-band reader can't be
+/// used for this as it strips the trailing newline of each packet, which makes it impossible to tell a message that
+/// ends a line from one that continues in the next packet.
+fn read_side_band(
+    reader: &mut (dyn ExtendedBufRead<'_> + Unpin + '_),
+    remote_progress: &mut impl FnMut(bool, &[u8]),
+) -> ExnResult<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(line) = reader.readline() {
+        let line = line
+            .or_raise_erased(|| message("Could not read the report of the remote"))?
+            .or_raise_erased(|| message("Invalid packet line in report"))?;
+        if line.as_slice().is_none() {
+            break;
+        }
+        match line
+            .decode_band()
+            .or_raise_erased(|| message("Invalid side-band packet in report"))?
+        {
+            BandRef::Data(d) => data.extend_from_slice(d),
+            BandRef::Progress(d) => remote_progress(false, d),
+            BandRef::Error(d) => remote_progress(true, d),
+        }
+    }
+    Ok(data)
 }
 
 /// Split `data` into the payloads of the packet lines it contains, stopping at the first flush packet.

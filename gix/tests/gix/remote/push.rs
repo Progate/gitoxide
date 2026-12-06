@@ -4,6 +4,8 @@
 #![cfg(feature = "blocking-network-client")]
 
 use std::path::Path;
+
+use gix::bstr::ByteSlice;
 use std::process::Command;
 
 use gix::remote::{
@@ -178,7 +180,11 @@ fn new_branch_and_deletion() {
 fn remote_rejection_is_reported() {
     let (_tmp, remote, local) = setup();
     let hook = remote.join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n").unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'error: no pushes today' >&2\necho >&2\nprintf 'half\\rdone\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -201,9 +207,9 @@ fn remote_rejection_is_reported() {
         outcome.updates[0].status,
         Status::RemoteRejected("pre-receive hook declined".into())
     );
-    assert!(
-        String::from_utf8_lossy(&messages).contains("no pushes today"),
-        "the remote's messages are passed on: {:?}",
-        String::from_utf8_lossy(&messages)
+    assert_eq!(
+        messages.as_bstr(),
+        "error: no pushes today\n\nhalf\rdone\n",
+        "the remote's messages are passed on with their line endings, so they can be shown line by line"
     );
 }
