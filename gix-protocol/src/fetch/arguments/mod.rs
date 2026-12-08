@@ -140,10 +140,23 @@ impl Arguments {
         }
     }
     /// Deepen the commit history in a relative instead of absolute fashion.
+    ///
+    /// In V0 and V1 this is a capability on the first 'want' line rather than an argument, and it is only sent when asked for:
+    /// a server that sees it treats every 'deepen' as relative to the client's current shallow boundary.
     pub fn deepen_relative(&mut self) {
         debug_assert!(self.deepen_relative, "'deepen-relative' feature required");
-        if self.deepen_relative {
-            self.args.push("deepen-relative".into());
+        if !self.deepen_relative {
+            return;
+        }
+        match self.version {
+            gix_transport::Protocol::V0 | gix_transport::Protocol::V1 => {
+                if let Some(features) = self.features_for_first_want.as_mut() {
+                    features.push("deepen-relative".into());
+                } else if let Some(first_want) = self.args.iter_mut().find(|arg| arg.starts_with(b"want ")) {
+                    first_want.push_str(" deepen-relative");
+                }
+            }
+            gix_transport::Protocol::V2 => self.args.push("deepen-relative".into()),
         }
     }
     /// Do not include commits reachable by the given `ref_path` when deepening the history.
@@ -219,9 +232,10 @@ impl Arguments {
                 supports_include_tag = has("include-tag");
                 let baked_features = features
                     .iter()
-                    .filter(
-                        |(f, _)| *f != "include-tag", /* not a capability in that sense, needs to be turned on by caller later */
-                    )
+                    .filter(|(f, _)| {
+                        // not capabilities in that sense, they need to be turned on by the caller later (→ `deepen_relative()`)
+                        *f != "include-tag" && *f != "deepen-relative"
+                    })
                     .map(|(n, v)| match v {
                         Some(v) => format!("{n}={v}"),
                         None => n.to_string(),

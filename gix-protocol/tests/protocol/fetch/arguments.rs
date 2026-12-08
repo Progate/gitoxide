@@ -209,6 +209,51 @@ mod v1 {
     #[crate::bisync::bisync]
     #[cfg_attr(feature = "blocking-client", test)]
     #[cfg_attr(all(feature = "async-client", not(feature = "blocking-client")), async_std::test)]
+    async fn deepen_does_not_ask_for_relative_deepening() {
+        let mut out = Vec::new();
+        let mut t = transport(&mut out, true);
+        let mut arguments = arguments_v1(["shallow", "deepen-relative", "feature-b"].iter().copied());
+        assert!(arguments.can_use_deepen_relative());
+
+        arguments.want(id("ff333369de1221f9bfbbe03a3a13e9a09bc1ffff"));
+        arguments.deepen(1);
+        arguments.send(&mut t, true).await.expect("sending to buffer to work");
+        assert_eq!(
+            out.as_bstr(),
+            b"0044want ff333369de1221f9bfbbe03a3a13e9a09bc1ffff shallow feature-b
+000ddeepen 1
+00000009done
+"
+            .as_bstr(),
+            "a server that sees 'deepen-relative' counts the depth from the client's shallow boundary, so a clone would get everything"
+        );
+    }
+
+    #[crate::bisync::bisync]
+    #[cfg_attr(feature = "blocking-client", test)]
+    #[cfg_attr(all(feature = "async-client", not(feature = "blocking-client")), async_std::test)]
+    async fn deepen_relative_is_a_capability_of_the_first_want() {
+        let mut out = Vec::new();
+        let mut t = transport(&mut out, true);
+        let mut arguments = arguments_v1(["shallow", "deepen-relative", "feature-b"].iter().copied());
+
+        arguments.want(id("ff333369de1221f9bfbbe03a3a13e9a09bc1ffff"));
+        arguments.deepen(1);
+        arguments.deepen_relative();
+        arguments.send(&mut t, true).await.expect("sending to buffer to work");
+        assert_eq!(
+            out.as_bstr(),
+            b"0054want ff333369de1221f9bfbbe03a3a13e9a09bc1ffff shallow feature-b deepen-relative
+000ddeepen 1
+00000009done
+"
+            .as_bstr()
+        );
+    }
+
+    #[crate::bisync::bisync]
+    #[cfg_attr(feature = "blocking-client", test)]
+    #[cfg_attr(all(feature = "async-client", not(feature = "blocking-client")), async_std::test)]
     async fn haves_and_wants_for_clone() {
         let mut out = Vec::new();
         let mut t = transport(&mut out, true);
